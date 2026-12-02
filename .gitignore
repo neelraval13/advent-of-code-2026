@@ -1,0 +1,16 @@
+# Puzzle inputs (personal to each user; not for redistribution)
+input.txt
+input-part*.txt
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# macOS
+.DS_Store

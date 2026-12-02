@@ -1,0 +1,11 @@
+# Advent of Code 2026
+
+A personal problem-solving and engineering journal for [Advent of Code 2026](https://adventofcode.com/2026).
+
+Each day's directory holds the solution, its tests, and a write-up of the approach. I formulate the algorithms myself; the implementation is AI-assisted, as noted in each write-up.
+
+## Days
+
+- [Day 1: Dusty Shed](Day%201%20-%20Dusty%20Shed/README.md): Part 1 complete
+
+Puzzle inputs are not included in this repository.
