@@ -6,6 +6,6 @@ Each day's directory holds the solution, its tests, and a write-up of the approa
 
 ## Days
 
-- [Day 1: Dusty Shed](Day%201%20-%20Dusty%20Shed/README.md): Part 1 complete
+- [Day 1: Dusty Shed](Day%201%20-%20Dusty%20Shed/README.md): Parts 1 and 2 implemented
 
 Puzzle inputs are not included in this repository.
