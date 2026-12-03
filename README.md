@@ -8,5 +8,6 @@ Each day's directory holds the solution, its tests, and a write-up of the approa
 
 - [Day 1: Dusty Shed](Day%201%20-%20Dusty%20Shed/README.md): Parts 1 and 2 implemented
 - [Day 2: Fulminating Farmland](Day%202%20-%20Fulminating%20Farmland/README.md): Parts 1 and 2 implemented
+- [Day 3: Foggy Forest](Day%203%20-%20Foggy%20Forest/README.md): Parts 1 and 2 implemented
 
 Puzzle inputs are not included in this repository.
