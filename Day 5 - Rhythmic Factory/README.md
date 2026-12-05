@@ -164,18 +164,192 @@ The tests include a straightforward reference that uses `itertools.product` to g
 
 Result: all 38 tests pass.
 
+## Part 2
+
+### Problem summary
+
+The microwave starts at 0 and has the same kinds of buttons, but two rules change. There is no longer any limit on the number of presses, and the display can show at most four digits, so only 0 to 9999. A press whose result would not fit has no effect, and the display keeps its previous number. Find every distinct number the display can show, and add them up.
+
+### My original approach
+
+I recognized that the graph-based approach from Part 1 could be reused. Instead of stopping after three rounds, the search continues until every reachable number has been found.
+
+### Overflowing intermediate states
+
+During our technical discussion, I raised a question: could a press that overflows briefly create a new state, from which a division or backspace then produces a valid number? We clarified that it cannot. Every individual press must respect the four-digit limit, and an overflowing press leaves the display unchanged.
+
+For example, from 8192:
+
+- **`[*2]`** would give 16384, so the press has no effect and the display stays at 8192.
+- **`[/2]`** gives 4096.
+- **`[bksp]`** gives 819.
+
+16384 is never a state, so it can never be divided back down. Each button is tried independently from the current number, so one overflowing button does not stop the others from being tried.
+
+### The four-digit display
+
+The limit is applied only in [`part2.py`](part2.py), after every single press: a result outside 0 to 9999 is discarded. The button semantics in `part1.py` are unchanged, and Part 1 still has no limit.
+
+### From depth-limited search to complete reachability
+
+Part 1 explored exactly three rounds and deduplicated within each round. Part 2 has no depth limit, so it needs complete reachability with global deduplication: once a number has been found, it is never explored again.
+
+**Why unlimited presses do not make the graph infinite.** There are infinitely many press sequences, but every node is a number the display can show, and only 10,000 exist. The search visits nodes, not sequences, so it handles at most 10,000 of them, however long the sequences get.
+
+### Why global deduplication is necessary
+
+The graph has cycles and self-loops:
+
+- **Cycles:** `[9]` and `[bksp]` move between 9 and 99, and back.
+- **Self-loops:** `[*1]` always leaves the number unchanged, and `[bksp]` does at 0.
+- **Overflowing presses:** these are also self-loops, since the display keeps its number.
+
+With only per-round deduplication, as in Part 1, a cycle would put the same numbers back into every round, and the search would never end. A single visited set across the whole search prevents this. A press's result depends only on the current number, so exploring a number a second time cannot reveal anything new.
+
+An overflowing press would lead back to the current number, which is already visited, so skipping it is equivalent to following it.
+
+### Queue-based traversal
+
+1. Reuse Part 1's operation parser and operation execution function.
+2. Initialize a queue (`collections.deque`) containing 0.
+3. Initialize a global visited set containing 0.
+4. While the queue is not empty:
+   - Remove the next value from the queue.
+   - Apply every available button independently to that value.
+   - If the resulting value exceeds 9999, skip that operation and continue evaluating the remaining buttons.
+   - If the resulting value is already visited, skip it.
+   - Otherwise, add it to the visited set and enqueue it for future exploration.
+5. Once the queue is empty, return the sum of all visited values.
+
+A number is marked as visited when it is added to the queue, not when it is removed. It can therefore never be in the queue twice, even if several presses reach it before it is explored.
+
+### Implementation
+
+[`part2.py`](part2.py) imports `INPUT_PATH`, `parse_operations` and `apply_operation` from `part1.py`, so both parts read the same `input.txt`, accept the same buttons and give them the same meaning. `part1.py` did not need any changes.
+
+| Function | Role |
+| --- | --- |
+| `reachable_values` | The breadth-first search, with the display limit and the global visited set |
+| `sum_reachable_values` | Adds up the distinct reachable numbers |
+| `main` | Reads `input.txt`, then prints the sum or an error |
+
+The range check is written as `0 <= result <= 9999`. No operation can produce a negative number, but the check states the full display range.
+
+### Correctness
+
+- **Only reachable numbers are visited.** 0 is shown at the start, and every other visited number is a valid result of one press from a number already visited.
+- **Every reachable number is visited.** Take any number v that some valid sequence reaches, and use induction on the length of the shortest such sequence. The number shown just before v is visited, so it is eventually removed from the queue, and every button is applied to it, including the one that gives v. v fits on the display, so it is visited then if it has not been already.
+- **Overflowing presses lose nothing.** They leave the display unchanged, so they never lead to a new number.
+- **Summation:** summing the visited set adds each distinct number once.
+
+### Termination
+
+Every number enters the visited set at most once and is never removed. A number is added to the queue only at the moment it enters the visited set, so there are at most 10,000 additions to the queue, one for each value from 0 to 9999. Each loop iteration removes one number and presses B buttons, so the loop runs at most 10,000 times and then the queue is empty.
+
+### Complexity
+
+With B buttons and V distinct reachable numbers (V ≤ 10,000):
+
+| | Value |
+| --- | --- |
+| Traversal time | O(V × B) expected, assuming constant-time operations and set lookups |
+| Traversal auxiliary space | O(V), for the visited set and the queue |
+| Maximum number of states | 10,000 |
+| Maximum number of presses evaluated | 10,000 × B |
+| Maximum possible sum | 0 + 1 + … + 9999 = 49,995,000 |
+
+These bounds count presses, not the cost of handling the buttons themselves. Parsing takes time proportional to the length of the input, and storing the buttons takes space proportional to their number and their operand lengths. A press works on a number of at most four digits, but a long operand can briefly create a longer number before it is rejected. Appending a 50-digit operand, for example, builds a 54-digit number. With short operands, each press costs constant time.
+
+| | Part 1 | Part 2 |
+| --- | --- | --- |
+| Exploration | Depth-limited to three presses | Complete, with no depth limit |
+| Deduplication | Within each round | Global, across the whole search |
+| State space | Unbounded numbers | 0 to 9999 |
+| Worst-case transitions | O(B³) | O(V × B), at most 10,000 × B |
+
+Part 2's work is bounded by the size of the display rather than the number of presses. It grows linearly with B, while Part 1's grows with B³.
+
+### Independent fixed-point reference
+
+The tests include a separate reference that works without a queue. It starts with the set {0}, presses every button from every number found so far, and treats an overflowing press as returning the original number. It merges the results into the set and stops when a full pass adds nothing new. It shares only the button semantics (`apply_operation`) with the solution, since those have their own tests in Part 1.
+
+### Testing
+
+[`test_part2.py`](test_part2.py) uses only the official example and synthetic data, and never reads `input.txt`. Tests of the command-line entry point use temporary files.
+
+- **Official example:** the sum of 35,332,647. Every value fits on the display, 9999 is reached even though it needs four presses, and every Part 1 number is included.
+- **Synthetic cases:**
+
+  | Buttons | Reachable numbers | Sum |
+  | --- | --- | ---: |
+  | `[9]` | 0, 9, 99, 999 and 9999 | 11,106 |
+  | `[9] [bksp]` (cyclic) | 0, 9, 99, 999 and 9999 | 11,106 |
+  | `[*1] [oct] [bksp]` (self-loops only) | 0 | 0 |
+  | All ten digits | Every number from 0 to 9999 | 49,995,000 |
+
+  For the complete state space, a wrapper counts the presses: exactly 100,000, which is 10,000 numbers × 10 buttons. This confirms the numbers are found by searching, not returned from a formula.
+- **Search behaviour:**
+  - **Starting state:** 0 is always included.
+  - **Expanded once:** each number is expanded exactly once, with presses counted equal to V × B.
+  - **Duplicates:** duplicate buttons change nothing, and a number reached by several sequences counts once.
+  - **Termination:** the search finishes on cycles and self-loops.
+- **Display limit:**
+  - **Boundary:** 9999 is valid, and 10000 is rejected.
+  - **Overflow sources:** append, multiplication, replacement and octal conversion.
+  - **Other buttons:** these are still tried after an overflowing one.
+  - **No intermediates:** an overflowed value is never used as an intermediate step, for example 12356 / 10 or 99999 with a backspace.
+  - **Part 1 unaffected:** the limit does not apply to Part 1.
+- **Shared code:** the same input path, `parse_operations` and `apply_operation` as Part 1.
+- **Reference comparison:** the search and the fixed-point reference produce identical sets and sums for the official example, the seven synthetic cases above and in the display-limit tests, and 60 seeded button sets that between them use all six operation types.
+- **Defect detection:** ten deliberately broken copies, made outside the repository, were each run with a 20-second limit, and all were caught:
+  - **Failed the tests:**
+    - the three-press limit kept from Part 1
+    - 9999 rejected
+    - the rest of the buttons skipped after an overflow
+    - overflow truncated to the first or last four digits
+    - an overflowed value used for one more press
+    - duplicate arrivals counted in the sum
+  - **Never finished, killed after 20 seconds:** values above 9999 allowed, and two versions without global deduplication. Run on its own, the press-counting test fails all three quickly, because the count would go past 10,000 per button.
+  - **Control:** a copy that returns the original number on overflow, instead of skipping the press, passed every test, confirming the two are equivalent.
+
+Result: all 27 tests pass, and the 38 Part 1 tests still pass.
+
+### Synthetic performance measurements
+
+[`benchmark_part2.py`](benchmark_part2.py) is kept separate from the solution and the unit tests, and never reads `input.txt`. Times are from a single run on the development machine:
+
+| Workload | Buttons B | Reachable V | Presses V × B | Seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Official example | 6 | 8,040 | 48,240 | 0.011 |
+| Every digit (complete state space) | 10 | 10,000 | 100,000 | 0.023 |
+| Cycles and duplicates (15 buttons × 10) | 150 | 10,000 | 1,500,000 | 0.354 |
+| Random mix of 10 buttons | 10 | 1,000 | 10,000 | 0.003 |
+| Random mix of 50 buttons | 50 | 7,221 | 361,050 | 0.089 |
+| Random mix of 100 buttons | 100 | 9,568 | 956,800 | 0.214 |
+| Random mix of 500 buttons | 500 | 9,994 | 4,997,000 | 1.107 |
+| Random mix of 1,000 buttons | 1,000 | 10,000 | 10,000,000 | 2.243 |
+
+- **Scaling:** the time grows in proportion to V × B, at about 0.22 microseconds per press.
+- **Duplicate buttons:** these cost a press each, but add no new numbers.
+- **Optimization:** as agreed, none has been made.
+
 ## Running
 
-Requires Python 3.10 or later. Save your own puzzle input as `input.txt` in this directory (it is ignored by Git), then run these from the repository root:
+Requires Python 3.10 or later. Save your own puzzle input as `input.txt` in this directory (both parts use it, and it is ignored by Git), then run these from the repository root:
 
 ```sh
-# Solution
+# Solutions
 python3 "Day 5 - Rhythmic Factory/part1.py"
+python3 "Day 5 - Rhythmic Factory/part2.py"
 
 # Tests (no puzzle input needed)
 python3 "Day 5 - Rhythmic Factory/test_part1.py" -v
+python3 "Day 5 - Rhythmic Factory/test_part2.py" -v
+
+# Synthetic benchmark (optional, takes a few seconds)
+python3 "Day 5 - Rhythmic Factory/benchmark_part2.py"
 ```
 
 ## AI assistance
 
-I formulated the original bracket-parsing and exhaustive-search approach above, including the observation about single presses. The breadth-first refinement was agreed in a technical discussion. The code, tests, and documentation were written by an AI assistant (Claude, via Claude Code) working from my approach and requirements.
+I formulated the Part 1 bracket-parsing and exhaustive-search approach, including the observation about single presses, and the reuse of the graph approach for Part 2. The Part 1 breadth-first refinement, the resolution of my question about overflowing intermediate states, and the Part 2 traversal were agreed in technical discussions. The code, tests, and documentation were written by an AI assistant (Claude, via Claude Code) working from my approach and requirements.
