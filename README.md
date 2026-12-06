@@ -11,5 +11,6 @@ Each day's directory holds the solution, its tests, and a write-up of the approa
 - [Day 3: Foggy Forest](Day%203%20-%20Foggy%20Forest/README.md): Parts 1 and 2 implemented
 - [Day 4: Perilous Pier](Day%204%20-%20Perilous%20Pier/README.md): Parts 1 and 2 implemented
 - [Day 5: Rhythmic Factory](Day%205%20-%20Rhythmic%20Factory/README.md): Parts 1 and 2 implemented
+- [Day 6: Obscured Airfield](Day%206%20-%20Obscured%20Airfield/README.md): Part 1 implemented
 
 Puzzle inputs are not included in this repository.
