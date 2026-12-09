@@ -492,21 +492,459 @@ All twelve mistakes were caught, so there are no survivors in this round.
   - **The rest:** most likely memory and cache effects as the working set grows. The number of evaluations stays exactly K.
 - **Optimization:** as agreed, none has been made.
 
+## Part 2
+
+### Problem summary
+
+Part 2 uses exactly the same instructions as Part 1. It asks for the coordinates of the location named `X` instead of `SHOVEL`, printed as `x,y`.
+
+### How our understanding evolved
+
+The observations in steps 3 to 9 come from my own runs on my own puzzle input: first the wrapper itself, then structural diagnostics. I supplied their output; the AI assistant ran none of them and never read the input. Everything else in this section, and every test result below, comes from synthetic data.
+
+1. **A change of target.** We first believed that Part 2 only changed the target from SHOVEL to X:
+   - **My reasoning:** if X had already been resolved during Part 1, its coordinates would be in the resolved-coordinate dictionary. Otherwise, the same algorithm could be applied to X.
+   - **What we clarified:** that dictionary lasts only for one call of the resolver.
+   - **The first implementation:** Part 2 was a thin wrapper that called Part 1's resolver with X as the target.
+2. **Every test passed.** The wrapper's 17 tests passed, and so did all 76 Day 7 tests.
+3. **My input failed.** Running the wrapper on my input stopped with `Error: location X is not defined`.
+4. **X appears only on the right.** Structural diagnostics showed that:
+   - X has no definition of its own.
+   - X is referenced in exactly one relative instruction.
+   - The location that references X has two different relative definitions.
+   - The other location involved also has no definition of its own.
+5. **Repeated definitions are constraints.** The repeated definitions that Part 1 treats as conflicts are useful here, as separate equations that must all hold.
+6. **Reversing one relationship is not enough.** Reversing the final relative instruction and then calling Part 1's resolver would not be sufficient.
+7. **Propagation stalls.** Bidirectional constraint propagation over X's connected component, repeatedly solving any equation with a single unknown, stopped without reaching X:
+
+   ```text
+   Connected locations: 752
+   Connected equations: 651
+   Absolute anchors: 60
+   Propagation rounds: 9
+   Structurally resolvable locations: 143
+   Remaining unknown locations: 609
+   X structurally resolvable: False
+   Coordinates calculated: 0
+   ```
+
+8. **Elimination on coefficients alone.** Sparse Gaussian elimination on the coefficient matrix, leaving out every coordinate and offset, showed that X is uniquely determined even though the whole system is not:
+
+   ```text
+   Connected variables: 752
+   Connected equations: 651
+   Independent equations: 651
+   Degrees of freedom: 101
+   X uniquely identifiable if consistent: True
+   Coordinates calculated: 0
+   ```
+
+   From this output I concluded that:
+   - **X is identifiable:** the target expression belongs to the row space of the coefficient matrix.
+   - **The system is consistent:** the connected system has full row rank, so it is consistent over the rational numbers for any right-hand-side values.
+9. **No coordinates were calculated.** None of these diagnostics calculated any coordinates.
+10. **The redesign.** We redesigned Part 2 around exact sparse Gaussian elimination, followed by direct reduction of the target expression.
+
+### Assignments versus relationships
+
+**Part 1 reads a line as an assignment.**
+- **Direction:** `A is +3,-4 from B` tells the resolver how to calculate A once B is known. The calculation only runs from right to left.
+- **Undefined locations:** a location that is never on the left has no definition, and cannot be calculated.
+
+**Part 2 reads the same line as a relationship, A − B = (3, −4).**
+- **Both sides count:** the line constrains B exactly as much as it constrains A. A line where X appears only on the right still says something about X.
+- **Repeated definitions:** two definitions of one location are two equations. They contradict each other only if they cannot all hold together with everything else.
+
+### Five synthetic examples
+
+We agreed on five small synthetic examples before the redesign. They are regression tests and are used as illustrations below.
+
+| Example | Input | Expected result for X |
+| --- | --- | --- |
+| 1. Reverse relative relationships | `A is at 100,200`<br>`B is +10,+20 from A`<br>`B is +5,+5 from C`<br>`D is +2,+3 from C`<br>`D is +1,+1 from X` | `106,217` |
+| 2. Fixed despite free locations | `A is at 10,20`<br>`A is between B and C`<br>`D is between B and C`<br>`D is +3,+4 from X` | `7,16` |
+| 3. Connected but not fixed | `A is at 10,20`<br>`A is between B and X` | Error: X cannot be uniquely determined |
+| 4. Inconsistent connected equations | `A is at 10,20`<br>`X is +1,+2 from A`<br>`X is +3,+4 from A` | Error: line 3 contradicts the equations before it |
+| 5. Unrelated inconsistency | `A is at 10,20`<br>`X is +1,+2 from A`<br>`B is at 30,40`<br>`B is at 50,60` | `11,22`; B's contradiction is in another component |
+
+### Why an underdetermined system can still fix one location
+
+**Most locations can be free while X is fixed.** A system with more unknowns than independent equations has infinitely many solutions, yet one location can have the same value in all of them. That happens exactly when some combination of the equations has coefficient 1 for X and 0 for every other location: when X's unit vector is in the **row space** of the coefficient matrix. The same combination of right-hand sides is then X's value.
+
+**Otherwise X is not fixed.** If X's unit vector is not in the row space, there is a direction of change that leaves every equation satisfied but moves X. Provided the equations are consistent, X can then take more than one value.
+
+**Example 2 shows this.**
+
+```text
+A is at 10,20
+A is between B and C
+D is between B and C
+D is +3,+4 from X
+```
+
+- **Free locations:** B and C are free; only their sum, B + C = (20, 40), is known.
+- **The combination:** line 1 − ½ × line 2 + ½ × line 3 − line 4 has coefficient 1 for X and 0 for A, B, C and D. Applied to the right-hand sides, it gives X = (10, 20) − (3, 4) = (7, 16).
+- **Why propagation fails:** single-unknown propagation can never find this. After A is known, every remaining equation has at least two unknowns.
+
+My diagnostics (step 8 above) reported the same kind of system on a larger scale: 752 locations, rank 651, 101 degrees of freedom, and X still uniquely identifiable.
+
+### Stage 1: one equation per line
+
+Every line becomes its own equation, which keeps its line number for error messages. Part 1's `parse_instruction` reads the instruction. Each location is a two-dimensional unknown, and each instruction gives one equation:
+
+| Instruction | Equation | Sparse coefficients | Right-hand side |
+| --- | --- | --- | --- |
+| `A is at 10,20` | A = (10, 20) | `{"A": 1}` | (10, 20) |
+| `A is +3,-4 from B` | A − B = (3, −4) | `{"A": 1, "B": -1}` | (3, −4) |
+| `A is between B and C` | 2A − B − C = (0, 0) | `{"A": 2, "B": -1, "C": -1}` | (0, 0) |
+
+**Sparse coefficients.** Each equation's coefficients are a dictionary from location name to `Fraction`, holding only nonzero entries. An input line mentions at most three locations, so no matrix with a column for every location is ever built.
+
+**Repeated locations.** When a location appears twice in one line, its coefficients are added up, and zeros are removed:
+- `A is between B and B` becomes 2A − 2B = (0, 0).
+- `A is between A and B` becomes A − B = (0, 0).
+- `A is +0,+0 from A` becomes 0 = (0, 0), a tautology.
+- `A is +1,+0 from A` becomes 0 = (1, 0), a contradiction.
+
+**Equations with no locations left.** Once their coefficients cancel, these say nothing about where any location is. They have no locations to be indexed under, so they belong to no component and are never part of a target's system:
+- **Tautologies:** these are harmless.
+- **Contradictions:** these are ignored like any unrelated contradiction, even if a location they once mentioned is connected to the target. For example, with `X is at 1,1` and `X is +1,+0 from X`, the second line reduces to 0 = (1, 0) and mentions no location, so X is reported as (1, 1). This is a deliberate choice that follows from indexing only nonzero coefficients. Rejecting such lines instead would be a small change in `parse_equations`, but the check would then apply to the whole input rather than only to the target's equations.
+
+### Stage 2: the connected component
+
+- **Reverse index:** this maps every location to the equations where its coefficient is nonzero. Both defined and referenced locations are indexed.
+- **Traversal:** starting from X, each location reached is looked up once in the index. Every equation found adds its locations to the search, so the traversal never scans the full list of equations.
+- **Only the component is kept:** only the equations connected to X are eliminated. A contradiction in an unrelated component (Example 5) cannot stop X from being calculated.
+- **X in no equation:** if X has a nonzero coefficient in no equation, the solver reports that its coordinates cannot be determined.
+
+### Stage 3: the echelon basis
+
+The basis maps each **pivot** location to one normalized equation. In that equation the pivot has coefficient 1, and every other location comes later alphabetically. Equations are processed in input order:
+
+1. **Copy:** copy the equation's coefficients and both right-hand-side coordinates.
+2. **Eliminate:** while its alphabetically smallest location already has a basis equation, subtract that equation times the location's current coefficient. Apply the same subtraction to x and y, and remove any coefficient that becomes exactly zero. Each subtraction removes the leading location and can add only later ones, so the leading location moves strictly forward and the loop ends.
+3. **Store a new pivot:** if locations remain, the smallest one is a new pivot. Divide the whole equation, both right-hand sides included, by its coefficient and store it.
+4. **Nothing left:** if no locations remain, the equation was a combination of earlier ones.
+   - **Redundant:** with a zero right-hand side, it is discarded.
+   - **Inconsistent:** with a nonzero right-hand side in x, y or both, it cannot hold. The error names its line.
+
+Every connected equation is processed before X is looked at, so a contradiction on a later line is never skipped because X was already fixed.
+
+**Example 2, eliminated in order:**
+
+| Line | Equation | Elimination | Stored |
+| ---: | --- | --- | --- |
+| 1 | A = (10, 20) | A is not yet a pivot | A = (10, 20) |
+| 2 | 2A − B − C = (0, 0) | minus 2 × (A's equation): −B − C = (−20, −40) | divided by −1: B + C = (20, 40) |
+| 3 | 2D − B − C = (0, 0) | minus −1 × (B's equation): 2D = (20, 40) | divided by 2: D = (10, 20) |
+| 4 | D − X = (3, 4) | minus 1 × (D's equation): −X = (−7, −16) | divided by −1: X = (7, 16) |
+
+The rank is 4, with 5 locations, so one degree of freedom remains, shared by B and C.
+
+### Stage 4: reducing the target
+
+Reduction starts from the expression X, with an accumulated value of (0, 0). It keeps one invariant: **X = accumulated value + the remaining expression**, for every solution.
+- **Each step:** the expression's alphabetically smallest location is looked up in the basis. If it has an equation, that location is removed, using its current coefficient f: f times the equation's coefficients is subtracted from the expression, and f times its right-hand side is added to the accumulated value.
+- **Unique value:** if the expression becomes empty, the accumulated value is X's only possible value.
+- **Not unique:** if the smallest location has no basis equation, X is not uniquely determined. Every combination of basis equations starts at a pivot, so that location can never be cancelled. No free location is ever given an arbitrary value.
+
+**A pivot is not necessarily fixed.** In Example 2, reducing B uses B's equation and leaves B = (20, 40) − C. C is free, so B is reported as not uniquely determined, even though B is a pivot. Only D, A and X are fixed.
+
+### Exact arithmetic
+
+- **Fractions:** every coefficient and coordinate is a Python `Fraction`, so midpoints, normalization and elimination are exact. Fractional steps are allowed. Only X's final coordinates must be whole numbers, which is checked by Part 1's `whole_number_coordinates`; a fractional answer is reported exactly and never rounded.
+- **Floats would give wrong decisions:**
+  - **Precision:** they are exact only up to 2^53.
+  - **Wrong verdicts:** the decisions here all depend on exact zeros: whether a coefficient cancels, whether an equation is redundant, and whether it is contradictory. With rounding errors, a redundant equation could look inconsistent, and an inconsistent one could look redundant.
+
+### Both coordinates at once
+
+- **One set of coefficients:** an instruction's coefficients do not depend on whether x or y is being solved; only the right-hand sides differ. The x and y systems therefore have identical coefficient matrices and need identical row operations.
+- **Carried together:** every equation carries both right-hand-side coordinates through every operation, so elimination runs once instead of twice.
+- **Checked together:** an equation that reduces to 0 = (a, b) is inconsistent if either a or b is nonzero.
+
+### Why Part 1 is unchanged
+
+Part 1's directed resolver is still the right tool for Part 1: SHOVEL is reached by following definitions, and repeated definitions are merged or reported as conflicts.
+
+Part 2 reuses only:
+- the input path;
+- the line format (`SEPARATOR` and the name pattern);
+- `parse_instruction` and the instruction types;
+- `whole_number_coordinates`.
+
+It does not use Part 1's `parse_instructions`, which merges repeated definitions, or `resolve_location`, which follows assignments. None of Part 1's files changed; their checksums are unchanged.
+
+### Final algorithm
+
+1. **Equations:** parse every line into its own sparse equation with exact coefficients, adding up repeated locations and removing zeros.
+2. **Index:** map every location to the equations where it has a nonzero coefficient.
+3. **Component:** collect the equations connected to X. If there are none, report that X cannot be determined.
+4. **Basis:** eliminate the component in input order into a row echelon basis, pivoting on the alphabetically smallest location and carrying both coordinates. Report any equation that reduces to 0 = (a, b) with a nonzero a or b as inconsistent.
+5. **Target:** reduce the expression X through the basis. If it empties, X's coordinates are the accumulated value; otherwise report that X cannot be uniquely determined.
+6. **Output:** print X as `x,y` if both coordinates are whole numbers, or report the exact fraction.
+
+### Implementation
+
+[`part2.py`](part2.py) uses only the Python standard library. Each stage is a separate function, and the solver accepts any target.
+
+| Function | Role |
+| --- | --- |
+| `instruction_equation` | Writes one instruction as a sparse equation, adding up repeated locations |
+| `parse_equations` | Turns every line into its own equation, using Part 1's instruction parser |
+| `build_index` | Maps each location to the equations where it appears |
+| `connected_equations` | Finds the target's component through the index |
+| `subtract_row` | Subtracts a multiple of a basis equation's coefficients, removing exact zeros |
+| `eliminate` | Builds the echelon basis, carrying both coordinates and checking consistency |
+| `reduce_target` | Expresses the target through the basis, or returns `None` if it is not fixed |
+| `solve_location` | Runs stages 2 to 4 for any target and turns failures into clear errors |
+| `main` | Reads `input.txt`, then prints `x,y` or an error |
+
+Nothing is kept between calls, and the input equations are never changed: elimination works on copies, and the basis is built from new dictionaries.
+
+### Correctness
+
+**Elimination:**
+- **The basis describes the same system.** Each basis equation is a combination of connected equations, with right-hand sides combined the same way, so every solution satisfies it. Conversely, each connected equation equals its reduced remainder plus multiples of basis equations, and that remainder is either stored or zero. So the basis and the connected equations have the same solutions and the same row space.
+- **Contradictions are detected.** An equation that reduces to 0 = (a, b) with a nonzero a or b is a combination of the equations that no solution can satisfy. If no equation reduces like that, the system is consistent: the pivots are distinct and the basis is triangular, so free locations can be given any values and the pivots solved one by one.
+- **Elimination terminates.** Each reduction moves the leading location strictly forward through the alphabet.
+
+**Target reduction:**
+- **It decides identifiability.** Every nonzero combination of basis equations starts at the alphabetically smallest pivot it uses. So the expression can be cleared exactly when X's unit vector is in the row space. When it clears, the accumulated value is the matching combination of right-hand sides, which is X in every solution.
+- **It tells fixed from free.** When the row space does not contain X's unit vector, a consistent system has solutions with different values of X. This is why a pivot is not assumed to be fixed.
+
+**The component:**
+- **Restricting to it is exact.** Other components share no locations with X's component, so they cannot change which values X can take.
+- **Their contradictions are ignored on purpose.** This is the agreed target-local rule.
+
+### Complexity
+
+Let N be the number of input equations (lines), M the number of distinct locations, E and V the equations and locations in the target's component, R the rank of the component's coefficient matrix, and S its initial number of nonzero coefficients (S ≤ 3E).
+
+| Stage | Time | Space |
+| --- | --- | --- |
+| Parsing | O(N), for lines of bounded length | O(N): at most 3 coefficients per equation |
+| Reverse index | O(N) expected | O(N) |
+| Component discovery | O(E + S) expected, plus O(E log E) to sort into input order | O(E + V) |
+| Elimination | O(E · R · V) dictionary and `Fraction` operations in the worst case | O(R · V) for the basis in the worst case |
+| Target reduction | O(R · V) | O(V) |
+
+- **Parsing and indexing are linear.** Each line is read once and has at most three locations, so M ≤ 3N.
+- **Component discovery is linear in the component.** Each component equation is found once through the index, and each of its locations is queued once.
+- **Elimination is not linear.**
+  - **Steps per equation:** an equation is reduced by at most R subtractions, because each one removes a pivot and the leading location only moves forward.
+  - **Cost per step:** O(V) operations, for the `min` over the current row that picks the leading location and for subtracting a basis row of up to V entries.
+  - **New pivots:** normalizing one costs O(V).
+  - **Total:** O(E · R · V). For a square system of full rank this is O(V³), the same order as dense elimination.
+- **Sparse input, not necessarily sparse rows.** The equations start with at most three coefficients, and no dense matrix is ever allocated. But subtracting a basis equation adds its locations to the row being reduced. This **fill-in** can make intermediate and stored equations much longer than the input lines, as the grid benchmark shows.
+- **Fraction sizes grow.** These bounds count arithmetic operations. Each `Fraction` operation costs more as numerators and denominators grow, including the greatest-common-divisor step that keeps them reduced.
+  - **A known bound:** in standard Gaussian elimination with fully reduced fractions, every entry is a ratio of determinants of submatrices of the original system, so sizes grow at most polynomially. This implementation is a sparse, incremental variant, and this analysis does not prove the same bound for it.
+  - **They still grow:** a location reached through k nested midpoints, for example, can need a denominator of 2^k.
+- **Two coordinates for the price of one.** Carrying both right-hand sides adds two operations per row operation, instead of repeating the whole coefficient elimination for y.
+- **Overall:** O(N + E log E + E · R · V) operations, plus the growing cost of exact arithmetic. This is **not** O(N). Only parsing, indexing and component discovery are linear. Elimination behaves close to linearly only when rows stay short and each equation needs few row operations, as in the chain, hidden-pair and ring benchmarks.
+
+For scale, my diagnostics reported E = 651 and V = 752 for X's component. The benchmarks below use synthetic systems of comparable and much larger size.
+
+### Independent reference testing
+
+The tests include a dense reference solver that shares no code with `part2.py`:
+- **Parsing:** it splits the words itself and adds up coefficients with a `Counter`.
+- **Component:** it finds the target's component by sweeping every equation repeatedly until nothing new joins, instead of using an index.
+- **Elimination:** it uses conventional dense Gauss–Jordan elimination, with row swaps and full reduction above and below each pivot, on an augmented matrix with two right-hand-side columns.
+- **What it reports:** the rank, consistency separately for x and for y, whether the target is fixed, and its value.
+- **Fixed-target rule:** it uses a different criterion from production. The target is fixed exactly when its column is a pivot whose reduced row contains no other location.
+
+The production solver is compared with the reference on four kinds of bounded synthetic system:
+
+| Systems | How expected results are established | What is checked |
+| --- | --- | --- |
+| 60 planted systems of 3 to 14 locations, with every location used as the target (525 targets) | Coordinates are chosen first and every line is written to agree with them. Some locations are left free, and some lines are redundant restatements | Whenever the reference finds a target fixed, its value must equal the chosen coordinates. Production must match the reference in every case. The 525 targets were: 345 fully determined, 32 fixed while other locations are free, 75 not identifiable and 73 not constrained |
+| 16 hidden-pair systems of 1 to 8 pairs | X's value is calculated analytically: each pair contributes one free location while its D equals its fixed A | The reference finds exactly one degree of freedom per pair. Production and the reference both give the analytic value, and single-unknown propagation never reaches X |
+| 60 deliberately inconsistent systems | A planted system plus a copy of one of its lines with the numbers changed in x only, y only, or both | The reference finds the inconsistency in exactly the changed coordinates. Production reports the inconsistency for that component and still agrees with the reference for every other location |
+| 300 random systems over five names, with every name used as the target (1,500 targets) | None: these are unstructured | Production must match the reference. All five kinds of outcome occur: 277 fully determined, 28 fixed with free locations, 290 not identifiable, 477 inconsistent and 428 not constrained |
+
+A small single-unknown propagation helper, also test-only, shows the gap the redesign closes. It stalls on Example 2 and on every hidden-pair system, while elimination fixes X.
+
+### Testing
+
+[`test_part2.py`](test_part2.py) replaces the wrapper's tests. It keeps their output-format, input-path, exact-target and error-handling checks, and drops the assertions that Part 2 reuses Part 1's resolver.
+- **Inputs:** all synthetic. Command-line tests use temporary files, and redirect both parts' input paths so `input.txt` can never be read.
+- **Equations:**
+  - **Forms:** the three instruction types; positive, negative, zero and unsigned offsets; multi-letter names.
+  - **Repeats:** every repeated definition kept as its own equation with its line number; repeated locations added up.
+  - **Cancellation:** cancelled coefficients removed; tautologies and contradictions with no locations left.
+  - **Input handling:** any line order; exact matching of X against `XX`, `AX`, `XA` and `SHOVELX`; malformed and empty input.
+- **Components:**
+  - **Reverse relationships:** X only on the right-hand side, a 300-link chain followed backwards, and a reverse midpoint.
+  - **Unrelated equations:** unrelated undefined locations, an unrelated inconsistent component, and a disconnected X.
+  - **Scale:** 20,000 unrelated equations, where only X's 4 equations reach elimination and component discovery reads nothing else.
+- **Linear algebra:**
+  - **Shapes of system:** full-rank square, overdetermined but consistent, and underdetermined; redundant and dependent equations, with ranks checked.
+  - **Inconsistency:** in both coordinates, x only and y only; and a contradiction found after X is already fixed.
+  - **Free locations:** X fixed while B and C are free; a pivot that still depends on a free location; propagation stalling where elimination succeeds.
+  - **Row operations:** exact cancellation of coefficients, normalization of pivots of −1 and 2, and both coordinates carried through each operation.
+  - **Values:** fractional steps ending on whole numbers, fractional results, and integers beyond 2^53.
+  - **Basis shape:** checked on 30 planted systems: unit pivots, only later locations, no zero coefficients.
+  - **State:** repeated independent calls give the same results, and the equations are unchanged after successful and failing calls.
+- **Regression:** the five agreed examples, through the command line, with exact output.
+- **Command line:**
+  - **Output:** exactly `x,y`, including a 20-digit negative coordinate.
+  - **Errors:** a missing file, an empty file, a malformed line, no X, X not identifiable, inconsistent equations and a fractional X.
+  - **Independence from SHOVEL:** X resolves when SHOVEL is undefined, broken, conflicting or circular.
+  - **Repeated definitions:** definitions of X that Part 1 calls a conflict are accepted when they agree as equations.
+  - **Official example:** on Part 1's official example, Part 2 reports that X is not constrained.
+- **Reuse:** Part 1's instruction parser, whole-number check and input path are reused, and its merging parser and directed resolver are not.
+
+All 49 Part 2 tests pass. Together with Part 1's 59 tests, which are unchanged, all 108 Day 7 tests pass in about 1.2 seconds.
+
+### Mutation testing
+
+Thirty deliberate changes were made to copies of `part2.py` outside the repository.
+- **Setup:** each copy ran with unchanged copies of `part1.py` and the tests, and none had an `input.txt`.
+- **Running:** each of the 49 test methods ran separately in its own process, with a 10-second limit.
+- **Safety:** the production files were checksummed before and after, and never changed.
+
+Each change belongs to one category:
+- **Functional:** a wrong equation, row operation, arithmetic or output.
+- **Algorithmic invariant:** breaks one of the agreed rules: a pivot is never assumed to be fixed, free locations are never given values, full column rank is never required, contradictions are always checked, the whole component is processed before answering, only the component is used, and pivots are chosen the same way in both stages.
+- **Diagnostics:** the right decision, reported badly.
+- **Efficiency:** the right answer by a slower route.
+- **Equivalent:** a valid alternative, included as a control.
+
+| Deliberate change | Category | Tests that caught it (of 49) |
+| --- | --- | ---: |
+| Only the first definition of each location kept | Functional | 26 |
+| Only the last definition of each location kept | Functional | 29 |
+| Only left-hand-side locations indexed | Functional | 21 |
+| Relative coefficients reversed | Functional | 24 |
+| Midpoint coefficient 1 instead of 2 | Functional | 22 |
+| Repeated location overwritten instead of added | Functional | 8 |
+| Zero coefficients kept after adding up | Functional | 5 |
+| Zero coefficients kept after subtraction | Functional | 36, all by the time limit |
+| Pivot not normalized | Functional | 25, 23 of them by the time limit |
+| Right-hand side not normalized | Functional | 21 |
+| Elimination factor taken from the basis equation (always 1) | Functional | 28, all by the time limit |
+| Row operations skip the y coordinate | Functional | 30 |
+| Target accumulated with the wrong sign | Functional | 29 |
+| Floating-point arithmetic, rounded at the end | Functional | 7 |
+| x and y swapped in the output | Functional | 5 |
+| Every pivot assumed to be fixed | Algorithmic invariant | 9 |
+| Full column rank required | Algorithmic invariant | 9 |
+| Free locations set to zero | Algorithmic invariant | 9 |
+| Contradictions ignored | Algorithmic invariant | 7 |
+| X returned as soon as it is fixed, before later equations are checked | Algorithmic invariant | 8 |
+| Every equation eliminated, not just X's component | Algorithmic invariant | 8 |
+| Largest location as pivot in elimination, smallest in reduction | Algorithmic invariant | 11 |
+| Contradiction blamed on the last basis equation used | Diagnostics | 4 |
+| Only file errors caught | Diagnostics | 3 |
+| Exit status 0 after an error | Diagnostics | 3 |
+| Component found by scanning every equation for each location | Efficiency | 1: the test that refuses to let component discovery scan the equations |
+
+All 26 defects were caught, so no surviving mutant needed a new regression test.
+- **Hangs:** three defects make elimination run forever instead of giving a wrong answer, and only the time limit detects them. Each one stops the leading location from moving forward, which is what the termination argument depends on:
+  - **Zero coefficients kept after subtraction:** a cancelled leading location stays in the row.
+  - **Pivot not normalized, and factor taken from the basis equation:** the leading coefficient never cancels.
+- **Fewest catches:** the defects caught by the fewest tests are still caught by tests written for them:
+  - **Zero coefficients kept after adding up:** the cancellation and variable-free equation tests.
+  - **x and y swapped:** the command-line tests and the five examples.
+  - **The efficiency defect:** it gives correct answers, so only the test that refuses a full scan catches it.
+
+Four valid alternatives were included as controls:
+
+| Alternative | Result |
+| --- | --- |
+| Factor divided by the basis pivot (always 1) | Passes every test |
+| Largest location as pivot in both stages | Passes every behavioural test. It fails the 4 tests that pin the documented basis, whose pivots are the smallest locations |
+| Midpoint written as NAME − FIRST/2 − SECOND/2 | Passes every behavioural test. It fails the 3 tests that pin the documented coefficients, such as `{"A": 2, "B": -1, "C": -1}` |
+| Equations processed in reverse order | Gives the same coordinates and classifications. It fails the 4 tests that check which line is named as the contradiction, because it finds the contradiction from the other end |
+
+The experiments changed one test. The many-unrelated-equations test used to take the length of whatever reached elimination. That raised an error for an iterator such as the reversed-order control's, even though the control eliminates only X's 4 equations. The test now records a copy of everything passed to elimination. That change also made it catch the early-return defect, which eliminates more than once.
+
+### Earlier experiments on the wrapper (superseded)
+
+These results belong to the first Part 2, the thin wrapper around Part 1's resolver, and its 17 tests. Neither exists any more. They are kept as a record and are not comparable with the table above. Eleven copies of the wrapper's `part2.py` were tested the same way, with an 8-second limit.
+
+| Deliberate change to the wrapper | Category | Tests that caught it (of 17) |
+| --- | --- | --- |
+| SHOVEL resolved but reported as X | Functional correctness | 15 |
+| Target constant left as SHOVEL | Functional correctness | 16 |
+| Target chosen as the first name containing `X` | Functional correctness | 1 |
+| x and y swapped in the output | Functional correctness | 10 |
+| SHOVEL must resolve before X | Algorithmic invariant | 13 |
+| Whole-number check bypassed by truncating | Functional correctness | 2 |
+| Whole-number check bypassed by printing fractions | Functional correctness | 2 |
+| Only file errors caught | Diagnostics | 5 |
+| Exit status 0 after an error | Diagnostics | 5 |
+| Control: `print(x, y, sep=",")` | Equivalent | 0 |
+| Control: reading the file with `open()` | Equivalent | 0 |
+
+Mutation testing measures how well the tests detect changes to the code. It could not reveal that the wrapper's assumption about the input was wrong, because every synthetic input defined X directly.
+
+### Synthetic performance measurements
+
+[`benchmark_part2.py`](benchmark_part2.py) generates every system itself, shuffles its lines with a fixed seed, and solves for X. It never reads `input.txt`.
+- **Timed stages:** parsing; building the index and finding the component; elimination; reduction.
+- **Counts:** row operations and the largest row come from a second, untimed elimination that counts calls to `subtract_row`.
+- **Setting:** Python 3.13.2 on a Mac. The whole benchmark takes about 15 seconds; times vary between machines and runs.
+
+There are five families of system:
+
+| Family | Construction | Single-unknown propagation |
+| --- | --- | --- |
+| Chains | Fully determined; each link is written in a random direction | Reaches X (a baseline) |
+| Hidden pairs | One free location per pair, as in the tests; X is still fixed | Fixes only the anchors |
+| Midpoint rings | Every location lies halfway between its two neighbours; one anchor | Fixes only the anchor |
+| Unrelated equations | 100 hidden pairs plus conflicting pairs, undefined references and loose midpoints | Unrelated lines are never visited |
+| Midpoint grids | Every interior point is the midpoint of its row neighbours and of its column neighbours; the corners are fixed | Fixes only the corners |
+
+| Case | All locations / equations | Component V / E | Rank R | Free V − R | Nonzeros S | Basis nonzeros | Largest row | Row operations | Parse (s) | Index and component (s) | Eliminate (s) | Reduce (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chain of 1,000 | 1,001 / 1,001 | 1,001 / 1,001 | 1,001 | 0 | 2,001 | 1,997 | 2 | 999 | 0.003 | 0.001 | 0.007 | 0.000 | 0.010 |
+| Chain of 10,000 | 10,001 / 10,001 | 10,001 / 10,001 | 10,001 | 0 | 20,001 | 19,998 | 2 | 9,999 | 0.029 | 0.009 | 0.064 | 0.000 | 0.102 |
+| Chain of 100,000 | 100,001 / 100,001 | 100,001 / 100,001 | 100,001 | 0 | 200,001 | 199,997 | 2 | 99,999 | 0.338 | 0.114 | 0.803 | 0.000 | 1.254 |
+| 100 hidden pairs | 500 / 400 | 500 / 400 | 400 | 100 | 999 | 882 | 4 | 397 | 0.001 | 0.000 | 0.003 | 0.000 | 0.004 |
+| 1,000 hidden pairs | 5,000 / 4,000 | 5,000 / 4,000 | 4,000 | 1,000 | 9,999 | 8,699 | 4 | 3,997 | 0.012 | 0.002 | 0.028 | 0.000 | 0.043 |
+| 10,000 hidden pairs | 50,000 / 40,000 | 50,000 / 40,000 | 40,000 | 10,000 | 99,999 | 86,828 | 5 | 39,997 | 0.124 | 0.036 | 0.380 | 0.001 | 0.541 |
+| Ring of 100 | 101 / 102 | 101 / 102 | 101 | 0 | 303 | 314 | 5 | 217 | 0.000 | 0.000 | 0.001 | 0.000 | 0.002 |
+| Ring of 1,000 | 1,001 / 1,002 | 1,001 / 1,002 | 1,001 | 0 | 3,003 | 2,997 | 4 | 2,501 | 0.003 | 0.001 | 0.016 | 0.000 | 0.019 |
+| Ring of 10,000 | 10,001 / 10,002 | 10,001 / 10,002 | 10,001 | 0 | 30,003 | 30,012 | 5 | 25,003 | 0.035 | 0.006 | 0.156 | 0.000 | 0.198 |
+| 0 unrelated | 500 / 400 | 500 / 400 | 400 | 100 | 999 | 885 | 4 | 397 | 0.001 | 0.000 | 0.003 | 0.000 | 0.004 |
+| 10,000 unrelated | 20,499 / 13,734 | 500 / 400 | 400 | 100 | 999 | 879 | 4 | 397 | 0.041 | 0.003 | 0.003 | 0.000 | 0.047 |
+| 100,000 unrelated | 200,499 / 133,734 | 500 / 400 | 400 | 100 | 999 | 870 | 4 | 397 | 0.449 | 0.088 | 0.003 | 0.000 | 0.540 |
+| 300,000 unrelated | 600,500 / 400,400 | 500 / 400 | 400 | 100 | 999 | 860 | 4 | 397 | 1.635 | 0.284 | 0.003 | 0.000 | 1.922 |
+| 5 × 5 grid | 26 / 35 | 26 / 35 | 26 | 0 | 96 | 80 | 7 | 168 | 0.000 | 0.000 | 0.001 | 0.000 | 0.001 |
+| 10 × 10 grid | 101 / 165 | 101 / 165 | 101 | 0 | 486 | 393 | 15 | 1,712 | 0.000 | 0.000 | 0.012 | 0.000 | 0.012 |
+| 20 × 20 grid | 401 / 725 | 401 / 725 | 401 | 0 | 2,166 | 1,601 | 27 | 25,155 | 0.002 | 0.000 | 0.164 | 0.000 | 0.167 |
+| 30 × 30 grid | 901 / 1,685 | 901 / 1,685 | 901 | 0 | 5,046 | 4,122 | 36 | 140,720 | 0.005 | 0.001 | 1.058 | 0.000 | 1.064 |
+| 40 × 40 grid | 1,601 / 3,045 | 1,601 / 3,045 | 1,601 | 0 | 9,126 | 7,713 | 41 | 248,400 | 0.009 | 0.002 | 1.923 | 0.000 | 1.934 |
+
+What the synthetic measurements show:
+- **Rows that stay short keep elimination close to linear.** In chains, hidden pairs and rings, every row stays at five locations or fewer, and there are at most about 2.5 row operations per equation. Elimination time grows roughly in proportion to size: 0.007 s to 0.803 s from 1,000 to 100,000 chain links.
+- **Unrelated equations cost parsing and indexing, not elimination.** Elimination stays at 397 row operations and 0.003 s from 0 to 300,000 unrelated lines. Parsing and indexing grow with the whole input, to 1.6 s and 0.28 s.
+- **Fill-in makes elimination grow much faster than the input.** Every grid line has at most three locations, yet the largest row grows with the side of the grid, from 7 to 41 locations.
+  - **Row operations:** from 5 × 5 to 40 × 40, the component grows about 60 times (26 to 1,601 locations), while row operations grow about 1,500 times (168 to 248,400).
+  - **Time:** the 40 × 40 grid, with 1,601 locations, takes more than twice as long to eliminate as the 100,000-link chain.
+- **Free locations do not slow anything down.** The hidden-pair systems leave a fifth of their locations free and still fix X, at a similar cost per equation to the fully determined chains.
+- **Reduction is negligible in every case.**
+
 ## Running
 
-Requires Python 3.10 or later. Save your own puzzle input as `input.txt` in this directory (it is ignored by Git), then run these from the repository root:
+Requires Python 3.10 or later. Save your own puzzle input as `input.txt` in this directory (both parts use it, and it is ignored by Git), then run these from the repository root:
 
 ```sh
-# Solution (prints x,y)
-python3 "Day 7 - Lava Flows/part1.py"
+# Solutions (each prints x,y)
+python3 "Day 7 - Lava Flows/part1.py"   # SHOVEL
+python3 "Day 7 - Lava Flows/part2.py"   # X
 
 # Tests (no puzzle input needed)
 python3 "Day 7 - Lava Flows/test_part1.py" -v
+python3 "Day 7 - Lava Flows/test_part2.py" -v
 
-# Synthetic benchmark (optional, takes 10 to 15 seconds)
-python3 "Day 7 - Lava Flows/benchmark_part1.py"
+# Synthetic benchmarks (optional, each takes 10 to 15 seconds)
+python3 "Day 7 - Lava Flows/benchmark_part1.py"   # Part 1's directed resolver
+python3 "Day 7 - Lava Flows/benchmark_part2.py"   # Part 2's sparse elimination
 ```
 
 ## AI assistance
 
-I identified the two main challenges (unrelated instructions, and locations that depend on unknown locations), proposed representing the instructions as key-value pairs split at ` is `, and proposed the explicit dependency stack. Recognising the instructions as a directed dependency graph, resolving only what SHOVEL depends on, and refining the stack into an iterative depth-first search with memoization and cycle detection were agreed in a technical discussion. I found the duplicate-definition problem by running the first version on my own input, and specified the revised duplicate handling and its regression tests. The code, tests, and documentation were written by an AI assistant (Claude, via Claude Code) working from my approach and requirements.
+I identified the two main challenges (unrelated instructions, and locations that depend on unknown locations), proposed representing the instructions as key-value pairs split at ` is `, and proposed the explicit dependency stack. Recognising the instructions as a directed dependency graph, resolving only what SHOVEL depends on, and refining the stack into an iterative depth-first search with memoization and cycle detection were agreed in a technical discussion. I found the duplicate-definition problem by running the first version on my own input, and specified the revised duplicate handling and its regression tests. For Part 2, I first recognized that X could be found with the same resolver, and we clarified in discussion that its coordinate dictionary lasts only for one call; I specified a thin wrapper around Part 1, together with its tests. When the wrapper failed on my input, I ran structural diagnostics on my own input myself: they showed that X appears only on the right-hand side, that constraint propagation cannot reach it, and that coefficient-only elimination makes it uniquely identifiable. I then specified the redesign around exact sparse Gaussian elimination and target reduction, together with its tests, independent reference, mutation experiments and benchmark. The code, tests, and documentation were written by an AI assistant (Claude, via Claude Code) working from my approach and requirements.
