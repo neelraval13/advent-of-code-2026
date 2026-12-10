@@ -14,5 +14,6 @@ Each day's directory holds the solution, its tests, and a write-up of the approa
 - [Day 6: Obscured Airfield](Day%206%20-%20Obscured%20Airfield/README.md): Parts 1 and 2 implemented
 - [Day 7: Lava Flows](Day%207%20-%20Lava%20Flows/README.md): Parts 1 and 2 implemented
 - [Day 8: Word Pass](Day%208%20-%20Word%20Pass/README.md): Parts 1 and 2 implemented
+- [Day 9: Peaceful Parlor](Day%209%20-%20Peaceful%20Parlor/README.md): Part 1 implemented
 
 Puzzle inputs are not included in this repository.
