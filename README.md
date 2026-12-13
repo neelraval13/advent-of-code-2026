@@ -16,6 +16,6 @@ Each day's directory holds the solution, its tests, and a write-up of the approa
 - [Day 8: Word Pass](Day%208%20-%20Word%20Pass/README.md): Parts 1 and 2 implemented
 - [Day 9: Peaceful Parlor](Day%209%20-%20Peaceful%20Parlor/README.md): Parts 1 and 2 implemented
 - [Day 10: Icy Expanse](Day%2010%20-%20Icy%20Expanse/README.md): Parts 1 and 2 implemented
-- [Day 11: Sprawling Warehouse](Day%2011%20-%20Sprawling%20Warehouse/README.md): Part 1 implemented
+- [Day 11: Sprawling Warehouse](Day%2011%20-%20Sprawling%20Warehouse/README.md): Parts 1 and 2 implemented
 
 Puzzle inputs are not included in this repository.
