@@ -17,5 +17,6 @@ Each day's directory holds the solution, its tests, and a write-up of the approa
 - [Day 9: Peaceful Parlor](Day%209%20-%20Peaceful%20Parlor/README.md): Parts 1 and 2 implemented
 - [Day 10: Icy Expanse](Day%2010%20-%20Icy%20Expanse/README.md): Parts 1 and 2 implemented
 - [Day 11: Sprawling Warehouse](Day%2011%20-%20Sprawling%20Warehouse/README.md): Parts 1 and 2 implemented
+- [Day 12: Unfathomable Workshop](Day%2012%20-%20Unfathomable%20Workshop/README.md): Part 1 implemented
 
 Puzzle inputs are not included in this repository.
